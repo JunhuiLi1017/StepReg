@@ -24,7 +24,7 @@ Useful links:
 
 Authors:
 \itemize{
-  \item Kai Hu \email{kai.hu@umassmed.edu}
+  \item Kai Hu
   \item Xiaohuan Lu
   \item Sushmita N Nayak [contributor]
   \item Cesar Bautista Sotelo [contributor]
