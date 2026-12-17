@@ -17,17 +17,9 @@ getXname <- function(formula, data) {
 		x_name <- x_name[!strata_check]
 		x_name <- x_name[!x_name %in% strata_var]
 	}
-	continuous_check <- grepl(":", x_name)
-	if(any(continuous_check)) {
-		cont_class_var <- x_name[continuous_check]
-		back_var <- gsub(".*:", "", cont_class_var)
-		front_var <- gsub(":.*", "", cont_class_var)
-		## make sure front_var and back_var is a factor variable at least
-		if(!all(sapply(data[, back_var], is.factor) | sapply(data[, front_var], is.factor))) {
-			index <- !(sapply(data[, back_var], is.factor) | sapply(data[, front_var], is.factor))
-			stop("For continuous-nested-within-class variable ",cont_class_var[index],", make sure one of the variables is a factor variable!")
-		}
-	}
+	## interaction terms (':') need no check of variable types: model.matrix()
+	## codes numeric:numeric as the product of the two columns and
+	## numeric:factor as one slope per factor level (a nested effect)
 	return(x_name)
 }
 
@@ -117,18 +109,13 @@ getSigmaFullModel <- function(lmf, type, n_y) {
 }
 
 getMulticolX <- function(data, x_name, tolerance) {
-	## expand the continuous-nested-within-class variable to two variables
-	continuous_check <- grepl(":", x_name)
-	if(any(continuous_check)) {
-		cont_class_var <- x_name[continuous_check]
-		front_var <- unique(gsub(":.*", "", cont_class_var))
-		back_var <- unique(gsub(".*:", "", cont_class_var))
-		x_col_name <- c(x_name, front_var, back_var)
-	}else{
-		x_col_name <- x_name
-	}
+	## the check runs on the data columns: terms that are not columns themselves
+	## (interactions, nested effects, grouped terms) contribute every variable
+	## they contain
+	term_vars <- unlist(lapply(x_name, function(x) all.vars(str2lang(x))))
+	x_col_name <- unique(c(x_name[x_name %in% colnames(data)], term_vars))
 	x_name_var <- x_col_name[x_col_name %in% colnames(data)]
-	x_matrix <- as.matrix(data[, x_name_var])
+	x_matrix <- as.matrix(data[, x_name_var, drop = FALSE])
 	x_matrix_num <- apply(x_matrix, 2, function(x) {
 		if(is.character(x)) as.numeric(as.factor(x)) else as.numeric(x)
 	})
@@ -137,7 +124,11 @@ getMulticolX <- function(data, x_name, tolerance) {
 	pivot0 <- qrx_list$pivot
 	if(rank0 < length(pivot0)) {
 		multico_x <- colnames(qrx_list$qr)[pivot0[(rank0	+	1) : length(pivot0)]]
-	multico_x <- x_name[x_col_name %in% multico_x]
+		## only terms that are data columns themselves can be dropped here
+		multico_x <- x_name[x_name %in% multico_x]
+		if(length(multico_x) == 0) {
+			multico_x <- "NULL"
+		}
 	}else{
 		multico_x <- "NULL"
 	}
@@ -278,12 +269,12 @@ getInitialSubSet <- function(data, type, metric, y_name, intercept, include, wei
 		}else{
 			pic_set <- getModelFitStat(metric, x_fit, type, sigma_value)
 		}
-		initial_process_table[1, 1:3] <- c(as.numeric(intercept) + length(include), pic_set, paste(c(intercept, include), collapse = " "))
+		initial_process_table[1, 1:3] <- c(as.numeric(intercept == "1") + length(include), pic_set, paste(c(intercept, include), collapse = " "))
 	}
 	return(initial_process_table)
 }
 
-getFinalSubSet <- function(data, type, metric, x_notin_model, initial_process_table, y_name, include, weight, intercept, best_n = Inf, test_method, sigma_value, ctx = NULL) {
+getFinalSubSet <- function(data, type, metric, x_notin_model, initial_process_table, y_name, include, weight, intercept, best_n = Inf, test_method, sigma_value, ctx = NULL, term_info = NULL) {
 	process_table <- initial_process_table
 	use_fast <- !is.null(ctx) && (metric != "SL" || ctx$fast_sl)
 	if(!use_fast && metric == "SL" && type != "cox") {
@@ -299,9 +290,16 @@ getFinalSubSet <- function(data, type, metric, x_notin_model, initial_process_ta
 	#nv=8
 	for (nv in 1:length(x_notin_model)) {
 		com_table <- as.data.frame(combn(x_notin_model, nv))
+		## with a hierarchy, only subsets that contain the lower-order terms of
+		## all their terms are evaluated
+		keep_subset <- vapply(com_table, function(x) isHierarchical(c(include, x), term_info), logical(1))
+		com_table <- com_table[, keep_subset, drop = FALSE]
 		n_test <- ncol(com_table)
+		if(n_test == 0) {
+			next
+		}
 		com_var <- apply(com_table, 2, paste, collapse = " ")
-		sub_process_table <- matrix(rep(c(nv + length(include) + as.numeric(intercept), NA), each = n_test), n_test, 2)
+		sub_process_table <- matrix(rep(c(nv + length(include) + as.numeric(intercept == "1"), NA), each = n_test), n_test, 2)
 		com_var_df <- cbind(paste(c(intercept, include), collapse = " "), data.frame(com_var))
 		com_var_set <- apply(com_var_df, 1, paste, collapse = " ")
 		sub_process_table <- data.frame(sub_process_table, c(com_var_set))
@@ -356,14 +354,14 @@ getSelectedXName <- function(process_table, metric) {
 	return(x_name_selected)
 }
 
-getSubsetWrapper <- function(data, type, metric, x_name, y_name, intercept, include, weight, best_n, test_method, sigma_value, ctx = NULL) {
+getSubsetWrapper <- function(data, type, metric, x_name, y_name, intercept, include, weight, best_n, test_method, sigma_value, ctx = NULL, term_info = NULL) {
 	# a wrapper to obtain x_name_selected
 	## obtain initial model info
 	initial_process_table <- getInitialSubSet(data, type, metric, y_name, intercept, include, weight = weight, test_method, sigma_value)
 
 	## obtain final model info
 	x_notin_model <- setdiff(x_name, include)
-	process_table <- getFinalSubSet(data, type, metric, x_notin_model, initial_process_table, y_name, include, weight = weight, intercept, best_n, test_method, sigma_value, ctx = ctx)
+	process_table <- getFinalSubSet(data, type, metric, x_notin_model, initial_process_table, y_name, include, weight = weight, intercept, best_n, test_method, sigma_value, ctx = ctx, term_info = term_info)
 	
 	## add rownames to sort the variables in process_table when output
 	rownames(process_table) <- c(1:nrow(process_table))
@@ -377,7 +375,7 @@ formatTable <- function(tbl, tbl_name = "Test") {
 	return(tbl_list)
 }
 
-getTable1SummaryOfParameters <- function(formula, data, type, x_name, y_name, merged_multico_x,merged_include, strategy, metric, sle, sls, test_method, tolerance, intercept, test_ratio, feature_ratio, seed) {
+getTable1SummaryOfParameters <- function(formula, data, type, x_name, y_name, merged_multico_x,merged_include, strategy, metric, sle, sls, test_method, tolerance, intercept, test_ratio, feature_ratio, seed, hierarchy = "none", groups = NULL) {
 	# generate: table1: Summary of Parameters
 	table_1_summary_of_parameters <- data.frame(
 		Parameter = c(  "initial formula",
@@ -430,6 +428,13 @@ getTable1SummaryOfParameters <- function(formula, data, type, x_name, y_name, me
 	}else if(!any(metric %in% "SL") & type != 'cox') {
 		table_1_summary_of_parameters <- table_1_summary_of_parameters[-c(nrow_sls,nrow_sle,nrow_test_method), ]
 	}
+	## the rows for the hierarchy and grouped terms are shown only when used
+	if(hierarchy != "none") {
+		table_1_summary_of_parameters <- rbind(table_1_summary_of_parameters, data.frame(Parameter = "hierarchy", Value = hierarchy))
+	}
+	if(length(groups) > 0) {
+		table_1_summary_of_parameters <- rbind(table_1_summary_of_parameters, data.frame(Parameter = "grouped terms", Value = paste(names(groups), collapse = " ")))
+	}
 	return(table_1_summary_of_parameters)
 }
 
@@ -456,7 +461,7 @@ getTable2TypeOfVariables <- function(model) {
 #2) can select 'Rao' or 'LRT' in anova for effect entered.
 #3) for factor effect in formula, xname1(for example sex) in formula is different with ones(for example sex1 and sex2) in summary(), we need to keep the min p value of paste("set",c(1:2)), and then rename it with 'sex'.
 #getAnovaStat(fit_reduced = x_fit_list[[1]], fit_full = fit_x_in_model, type = type, test_method = test_method)
-getAnovaStat <- function(add_or_remove = "add", intercept, include, fit_reduced, fit_full, type, test_method) {
+getAnovaStat <- function(add_or_remove = "add", intercept, include, fit_reduced, fit_full, type, test_method, labels = NULL, groups = NULL) {
 	if (type == "linear") {
 		ptype <- 'Pr(>F)'
 		if(test_method %in% c("Pillai", "Wilks", "Hotelling-Lawley", "Roy")) {
@@ -494,40 +499,31 @@ getAnovaStat <- function(add_or_remove = "add", intercept, include, fit_reduced,
 	}
 	if(type != "linear" & add_or_remove == "remove") { #wald test for logit and cox with add_or_remove = "remove"
 		stat_table <- coef(summary(fit_full))
+		## Gamma (estimated dispersion) reports t instead of z statistics
+		stattype <- intersect(c(stattype, "t value"), colnames(stat_table))[1]
+		ptype <- c(ptype, "Pr(>|t|)")
 		stat_table[, stattype] <- stat_table[, stattype]^2
 		coef_name <- rownames(stat_table)
 		ptype <- colnames(stat_table)[colnames(stat_table) %in% ptype]
-		xlevels <- fit_full$xlevels
-		
+		stat_table <- as.data.frame(stat_table)
 		if(intercept == "1") { # remove intercept for scanning all other variables' p value
-			if(nrow(stat_table) == 2) {
-				stat_table <- stat_table[-1, , drop = FALSE]
-			} else {
-				stat_table <- stat_table[-1,]
-			}
+			stat_table <- stat_table[-1, , drop = FALSE]
 		}
-		if(length(xlevels) == 0) {
-			stat_table <- as.data.frame(stat_table)
-			stat_table$Var <- rownames(stat_table)
-		} else {
-			coef_name_levels <- unlist(lapply(names(xlevels), function(i) {
-				paste(i,xlevels[[i]],sep="")
-			}))
-			names(coef_name_levels) <- rep(names(xlevels),sapply(xlevels,length))
-			#coef_name_include <- c(coef_name_levels[names(coef_name_levels) %in% include], include)
-			#stat_table_no_include <- stat_table[which(!coef_name %in% coef_name_include), , drop = FALSE]
-			#coef_name_parent <- sapply(rownames(stat_table_no_include), function(i){
-			coef_name_parent <- sapply(rownames(stat_table), function(i) {
-				if(i %in% coef_name_levels) {
-					names(coef_name_levels)[coef_name_levels %in% i]
-				} else {
-					i
-				}
-			})
-			stat_table <- as.data.frame(stat_table)
-			stat_table$Var <- coef_name_parent
+		## each coefficient is named by the term (or group of terms) it belongs
+		## to, so that factor levels and nested effects map to their term
+		stat_table$Var <- coefTermLabels(fit_full, rownames(stat_table), labels, groups)
+		## a group of terms is tested jointly: Wald chi-square with as many
+		## degrees of freedom as the group has coefficients
+		for(lab in intersect(names(groups), stat_table$Var)) {
+			rows <- which(stat_table$Var == lab)
+			b <- coef(fit_full)[rownames(stat_table)[rows]]
+			V <- vcov(fit_full)[names(b), names(b), drop = FALSE]
+			W <- tryCatch(as.numeric(crossprod(b, solve(V, b))), error = function(e) NA_real_)
+			joint <- stat_table[rows[1], , drop = FALSE]
+			joint[, stattype] <- W
+			joint[, ptype] <- pchisq(W, df = length(rows), lower.tail = FALSE)
+			stat_table <- rbind(stat_table[-rows, , drop = FALSE], joint)
 		}
-		
 		pic_set <- stat_table[, ptype]
 		#names(pic_set) <- rownames(stat_table)
 		names(pic_set) <- stat_table$Var
@@ -693,11 +689,11 @@ sampleCandidates <- function(x_notin_model, feature_ratio) {
 	}
 }
 
-getCandStepModel <- function(add_or_remove, data, type, metric, weight, y_name, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = NULL, ctx = NULL) {
+getCandStepModel <- function(add_or_remove, data, type, metric, weight, y_name, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = NULL, ctx = NULL, term_info = NULL) {
 	## fast evaluators on the precomputed design matrix (fastUtils.R); the
 	## multivariate SL tests still go through anova() on refitted models
 	if(!is.null(ctx) && (metric != "SL" || ctx$fast_sl)) {
-		return(getCandStepModelFast(add_or_remove, ctx, type, metric, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, fit_cur))
+		return(getCandStepModelFast(add_or_remove, ctx, type, metric, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, fit_cur, term_info = term_info))
 	}
 	## the current model is the best candidate of the previous step; only the
 	## very first step (or a hand-over from the fast path) needs a fit
@@ -706,10 +702,11 @@ getCandStepModel <- function(add_or_remove, data, type, metric, weight, y_name, 
 	}
 	fit_x_in_model <- fit_cur
 	BREAK <- FALSE
+	f_set <- NULL
 	if(add_or_remove == "add") {
-		x_test <- sampleCandidates(x_notin_model, feature_ratio)
+		x_test <- sampleCandidates(eligibleCandidates("add", x_notin_model, x_in_model, include, term_info), feature_ratio)
 	}else{
-		x_test <- x_in_model
+		x_test <- eligibleCandidates("remove", x_in_model, x_in_model, include, term_info)
 	}
 	if(length(x_test) == 0) {
 		BREAK <- TRUE
@@ -727,7 +724,7 @@ getCandStepModel <- function(add_or_remove, data, type, metric, weight, y_name, 
 		
 		if(metric == "SL") {
 			if(type != "linear" & add_or_remove == "remove") {
-				f_pic_vec <- getAnovaStat(add_or_remove = "remove", intercept = intercept, include = include, fit_full = fit_x_in_model, type = type, test_method = test_method)
+				f_pic_vec <- getAnovaStat(add_or_remove = "remove", intercept = intercept, include = include, fit_full = fit_x_in_model, type = type, test_method = test_method, labels = c(include, x_in_model), groups = term_info$groups)
 				pic_set <- f_pic_vec[[2]]
 				f_set <- f_pic_vec[[1]]
 				# var_set <- f_pic_vec[3]
@@ -751,6 +748,21 @@ getCandStepModel <- function(add_or_remove, data, type, metric, weight, y_name, 
 			}else{
 				pic_set <- sapply(x_fit_list, function(x) {getModelFitStat(metric, x, type, sigma_value)})
 			}
+		}
+		pic_set <- unlist(pic_set)
+		if(!is.null(f_set)) {
+			f_set <- unlist(f_set)
+		}
+		## only the eligible candidates can be selected; a candidate without a
+		## test (e.g. removing a term whose columns are spanned by a higher-order
+		## term in the model leaves the fit unchanged) has no p-value
+		keep <- names(pic_set) %in% x_test & !is.na(pic_set)
+		pic_set <- pic_set[keep]
+		if(!is.null(f_set)) {
+			f_set <- f_set[keep]
+		}
+		if(length(pic_set) == 0) {
+			return(list("BREAK" = TRUE))
 		}
 		if(metric == "adjRsq" | (metric == "SL" & add_or_remove == "remove")) {
 			pic <- max(pic_set)
@@ -867,10 +879,10 @@ updateXinModel <- function(add_or_remove, indicator, best_candidate_model, type,
 	return(list("BREAK" = BREAK, "process_table" = process_table, "x_in_model" = x_in_model, "x_notin_model" = x_notin_model, "pic_set" = pic_set))
 }
 
-getFinalStepModel <- function(add_or_remove, data, type, strategy, metric, sle, sls, weight, y_name, x_in_model, x_notin_model, intercept, include, process_table, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = NULL, ctx = NULL) {
+getFinalStepModel <- function(add_or_remove, data, type, strategy, metric, sle, sls, weight, y_name, x_in_model, x_notin_model, intercept, include, process_table, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = NULL, ctx = NULL, term_info = NULL) {
 	pic_df <- NULL
 	while(TRUE) {
-		out_cand_stepwise <- getCandStepModel(add_or_remove, data, type, metric, weight = weight, y_name, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = fit_cur, ctx = ctx)
+		out_cand_stepwise <- getCandStepModel(add_or_remove, data, type, metric, weight = weight, y_name, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = fit_cur, ctx = ctx, term_info = term_info)
 		BREAK <- out_cand_stepwise$BREAK
 		minmax_var <- out_cand_stepwise$minmax_var
 		if(BREAK == TRUE) {
@@ -950,7 +962,7 @@ getFinalStepModel <- function(add_or_remove, data, type, strategy, metric, sle, 
 	return(list("process_table" = process_table, "x_in_model" = x_in_model, "x_notin_model" = x_notin_model, "pic_df" = pic_df))
 }
 
-getStepwiseWrapper <- function(data, type, strategy, metric, sle, sls, weight, x_name, y_name, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, ctx = NULL) {
+getStepwiseWrapper <- function(data, type, strategy, metric, sle, sls, weight, x_name, y_name, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, ctx = NULL, term_info = NULL) {
 	#fit_full <- getModel(data = data, type = type, intercept = intercept, x_name = c(include, x_name), y_name = y_name, weight = weight, method = test_method)
 	out_init_stepwise <- getInitialStepwise(data, type = type, strategy, metric, intercept, include, x_name, y_name, weight = weight, test_method = test_method, sigma_value)
 	add_or_remove <- out_init_stepwise$add_or_remove
@@ -961,7 +973,7 @@ getStepwiseWrapper <- function(data, type, strategy, metric, sle, sls, weight, x
 	pic_df_init <- data.frame(strategy, metric, process_table[,c(1:2,6)])
 	colnames(pic_df_init)[c(3:5)] <- c("step","variable","value")
 	## get final stepwise model
-	out_final_stepwise <- getFinalStepModel(add_or_remove, data, type = type, strategy, metric, sle, sls, weight = weight, y_name, x_in_model, x_notin_model, intercept, include, process_table, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = out_init_stepwise$fit_init, ctx = ctx)
+	out_final_stepwise <- getFinalStepModel(add_or_remove, data, type = type, strategy, metric, sle, sls, weight = weight, y_name, x_in_model, x_notin_model, intercept, include, process_table, test_method, sigma_value, feature_ratio, dummy_name_list, fit_cur = out_init_stepwise$fit_init, ctx = ctx, term_info = term_info)
 	
 	if(type == "cox") {
 		if(strategy == "backward"){
@@ -1034,7 +1046,7 @@ getStepwiseWrapper <- function(data, type, strategy, metric, sle, sls, weight, x
 	return(out_final_stepwise)
 }
 
-getTable3ProcessSummary <- function(data_train, data_test, type, strategy, metric, sle, sls, weight, x_name, y_name, intercept, include, best_n, test_method, sigma_value, num_digits, feature_ratio, dummy_name_list, ctx = NULL) {
+getTable3ProcessSummary <- function(data_train, data_test, type, strategy, metric, sle, sls, weight, x_name, y_name, intercept, include, best_n, test_method, sigma_value, num_digits, feature_ratio, dummy_name_list, ctx = NULL, term_info = NULL) {
 	overview_table_metric <- list()
 	x_final_model_metric <- list()
 	detail <- list()
@@ -1044,12 +1056,12 @@ getTable3ProcessSummary <- function(data_train, data_test, type, strategy, metri
 	for(stra in strategy) {
 		for(met in metric) {
 			if(stra == "subset") {
-				overview_table <- getSubsetWrapper(data_train, type = type, met, x_name, y_name, intercept, include, weight = weight, best_n, test_method, sigma_value, ctx = ctx)
+				overview_table <- getSubsetWrapper(data_train, type = type, met, x_name, y_name, intercept, include, weight = weight, best_n, test_method, sigma_value, ctx = ctx, term_info = term_info)
 				if(met != "SL"){
 					x_final_model <- getSelectedXName(overview_table,met)
 				}
 			} else {
-				out_final_stepwise <- getStepwiseWrapper(data_train, type = type, stra, met, sle, sls, weight = weight, x_name, y_name, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, ctx = ctx)
+				out_final_stepwise <- getStepwiseWrapper(data_train, type = type, stra, met, sle, sls, weight = weight, x_name, y_name, intercept, include, test_method, sigma_value, feature_ratio, dummy_name_list, ctx = ctx, term_info = term_info)
 				detail[[stra]][[met]] <- out_final_stepwise$pic_df
 				overview_table <- out_final_stepwise$process_table
 				remove_col <- NULL

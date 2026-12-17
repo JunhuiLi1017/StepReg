@@ -8,8 +8,8 @@
 #'     \item Response variable(s) on left side of ~
 #'     \item Predictor variable(s) on right side of ~
 #'     \item Use + to separate multiple predictors
-#'     \item Use * for main effect and interaction terms
-#'     \item Use : for continuous-nested-within-class variable, make sure class variable is a factor variable, e.g. X:A or A:X means a continuous variable X nested within a factor variable A
+#'     \item Use * for main effects and their interactions, e.g. x1*x2 expands to x1 + x2 + x1:x2, and (x1 + x2 + x3)^2 gives all main effects and two-way interactions
+#'     \item Use : for an interaction term without main effects. For two continuous variables, x1:x2 is their product. For a continuous variable X and a factor A, X:A without X in the model fits a separate slope of X within each level of A (X nested within A); make sure A is a factor
 #'     \item Use . to include all variables
 #'     \item Use cbind() for multiple responses
 #'     \item Use 0 or -1 to exclude intercept
@@ -55,6 +55,14 @@
 #' @param sls Significance Level to Stay (default: 0.15). A predictor must have p-value < sls to remain in the model.
 #'
 #' @param include Character vector of predictor variables that must be included in all models.
+#'
+#' @param hierarchy Whether candidate models must respect the model hierarchy:
+#'   \itemize{
+#'     \item "none" (default) - any term can enter or leave the model at any step
+#'     \item "single" - a term can enter only after its lower-order terms are in the model, and a term cannot leave while a higher-order term that contains it is in the model. Dropping a continuous variable from a term always gives a required lower-order term (x1:x2 needs x1 and x2; x1:A needs A), because otherwise the fit of the term depends on the origin of that variable. Dropping a factor gives a required term only in an interaction of factors (A:B needs A and B); x1:A does not need x1, because x1 lies in the span of x1:A. Every required lower-order term must be in the formula, and the lower-order terms of the terms in \code{include} must be in \code{include} too
+#'   }
+#'
+#' @param group Optional list of character vectors; the terms of each vector enter and leave the model together as one candidate, e.g. \code{list(c("x1", "x2", "x1:x2"))}. Each term must be a term of the formula and can belong to one group only. A group is tested jointly: for metric = "SL" with an F, Rao or likelihood ratio test for entry and an F or Wald chi-square test with as many degrees of freedom as the group has parameters for removal. In the output a group is labelled by its terms joined with "+", e.g. "x1+x2+x1:x2". Either all or none of the terms of a group can be in \code{include}.
 #'
 #' @param tolerance Threshold for detecting multicollinearity (default: 1e-07). Lower values are more strict.
 #'
@@ -171,6 +179,28 @@
 #' anova(result3$forward$SL)
 #' coefficients(result3$forward$SL)
 #' 
+#' # Interaction of two continuous variables, with the model hierarchy kept
+#' result5 <- stepwise(
+#'   formula = mpg ~ wt * hp + qsec,
+#'   data = mtcars,
+#'   type = "linear",
+#'   strategy = c("forward", "backward"),
+#'   metric = "SL",
+#'   hierarchy = "single"
+#' )
+#' result5
+#'
+#' # Main effects and interaction entering together as one candidate
+#' result6 <- stepwise(
+#'   formula = mpg ~ wt * hp + qsec,
+#'   data = mtcars,
+#'   type = "linear",
+#'   strategy = "forward",
+#'   metric = "SL",
+#'   group = list(c("wt", "hp", "wt:hp"))
+#' )
+#' result6
+#'
 #' # Linear regression with continuous-nested-within-class effects
 #' mtcars$am <- factor(mtcars$am)
 #' formula <- mpg ~ am + cyl + wt:am + disp:am + hp:am
@@ -214,7 +244,7 @@
 #' @importFrom survAUC AUC.sh
 #' @importFrom utils combn
 #' @importFrom stats anova coef glm lm logLik pf reformulate sigma terms deviance df.residual formula model.frame predict cor
-#' @importFrom stats glm.fit binomial poisson Gamma model.matrix model.response na.pass pchisq pnorm pt setNames
+#' @importFrom stats glm.fit binomial poisson Gamma model.matrix model.response na.pass pchisq pnorm pt setNames vcov
 #' @importFrom MASS glm.nb
 #'
 #' @export
@@ -227,6 +257,8 @@ stepwise <- function(formula,
                      sle = 0.15,
                      sls = 0.15,
                      include = NULL,
+                     hierarchy = c("none", "single"),
+                     group = NULL,
                      test_method_linear = c("Pillai", "Wilks", "Hotelling-Lawley", "Roy"),
                      test_method_glm = c("Rao", "LRT"),
                      test_method_cox = c("efron", "breslow", "exact"),
@@ -238,6 +270,7 @@ stepwise <- function(formula,
                      seed = 123,
                      num_digits = 6) {
   type <- match.arg(type)
+  hierarchy <- match.arg(hierarchy)
   strategy <- match_multiple_args(strategy, c("forward", "backward", "bidirection", "subset"))
   metric <- match_multiple_args(metric, c("AIC", "AICc", "BIC", "CP", "HQ", "adjRsq", "SL", "SBC", "IC(3/2)", "IC(1)"))
   
@@ -283,6 +316,12 @@ stepwise <- function(formula,
 
   dummy_name_list <- dummyNameList(x_name, data_train)
 
+  ## grouped terms enter and leave the model together; a group is one
+  ## candidate whose label joins its terms with "+" (see termUtils.R)
+  grouped <- applyGroups(x_name, group, include)
+  x_name <- grouped$x_name
+  term_info <- buildTermInfo(x_name, include, data_train, hierarchy, grouped$groups)
+
   ## design matrix built once for the fast candidate evaluators (NULL when the
   ## formula-based refitting path has to be used, see fastUtils.R);
   ## options(StepReg.fast = FALSE) forces the refitting path
@@ -293,7 +332,7 @@ stepwise <- function(formula,
 
   result <- list()
   ## table1
-  table1_para_value <- getTable1SummaryOfParameters(formula, data_train, type, x_name_orig, y_name, merged_multico_x, merged_include, strategy, metric, sle, sls, test_method, tolerance, intercept, test_ratio, feature_ratio, seed)
+  table1_para_value <- getTable1SummaryOfParameters(formula, data_train, type, x_name_orig, y_name, merged_multico_x, merged_include, strategy, metric, sle, sls, test_method, tolerance, intercept, test_ratio, feature_ratio, seed, hierarchy = hierarchy, groups = grouped$groups)
   result$argument <- table1_para_value
   
   ## table2
@@ -301,7 +340,7 @@ stepwise <- function(formula,
   result$variable <- table2_class_table
   
   ## table3
-  table3_process <- getTable3ProcessSummary(data_train=data_train, data_test=data_test, type, strategy, metric, sle, sls, weight=weight, x_name, y_name, intercept, include=include, best_n, test_method, sigma_value, num_digits, feature_ratio, dummy_name_list, ctx = ctx)
+  table3_process <- getTable3ProcessSummary(data_train=data_train, data_test=data_test, type, strategy, metric, sle, sls, weight=weight, x_name, y_name, intercept, include=include, best_n, test_method, sigma_value, num_digits, feature_ratio, dummy_name_list, ctx = ctx, term_info = term_info)
   x_final_model_metric <- table3_process$final_variable
   result <- append(result,table3_process[which(names(table3_process) != "final_variable")])
   

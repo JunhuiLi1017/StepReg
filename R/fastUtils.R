@@ -385,13 +385,13 @@ glmWald <- function(fit, ctx) {
 # Fast replacement for getCandStepModel(); same return value. 'fit_cur' is
 # the state of the current model (or any other object on the first step, in
 # which case the state is built from the term list).
-getCandStepModelFast <- function(add_or_remove, ctx, type, metric, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, fit_cur) {
+getCandStepModelFast <- function(add_or_remove, ctx, type, metric, x_in_model, x_notin_model, intercept, include, test_method, sigma_value, feature_ratio, fit_cur, term_info = NULL) {
   st <- if (isState(fit_cur)) fit_cur else makeState(ctx, c(include, x_in_model))
   BREAK <- FALSE
   if (add_or_remove == "add") {
-    x_test <- sampleCandidates(x_notin_model, feature_ratio)
+    x_test <- sampleCandidates(eligibleCandidates("add", x_notin_model, x_in_model, include, term_info), feature_ratio)
   } else {
-    x_test <- x_in_model
+    x_test <- eligibleCandidates("remove", x_in_model, x_in_model, include, term_info)
   }
   if (length(x_test) == 0) {
     return(list("BREAK" = TRUE))
@@ -461,6 +461,14 @@ getCandStepModelFast <- function(add_or_remove, ctx, type, metric, x_in_model, x
     }
   }
 
+  ## only the eligible candidates can be selected; a candidate without a test
+  ## (no degrees of freedom) has no p-value
+  keep <- names(pic_set) %in% x_test & !is.na(pic_set)
+  pic_set <- pic_set[keep]
+  if (!is.null(f_set)) f_set <- f_set[keep]
+  if (length(pic_set) == 0) {
+    return(list("BREAK" = TRUE))
+  }
   if (metric == "adjRsq" | (metric == "SL" & add_or_remove == "remove")) {
     pic <- max(pic_set)
     minmax_var <- names(which.max(pic_set))

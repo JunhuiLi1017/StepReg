@@ -13,6 +13,8 @@ stepwise(
   sle = 0.15,
   sls = 0.15,
   include = NULL,
+  hierarchy = c("none", "single"),
+  group = NULL,
   test_method_linear = c("Pillai", "Wilks", "Hotelling-Lawley", "Roy"),
   test_method_glm = c("Rao", "LRT"),
   test_method_cox = c("efron", "breslow", "exact"),
@@ -31,8 +33,8 @@ stepwise(
   \item Response variable(s) on left side of ~
   \item Predictor variable(s) on right side of ~
   \item Use + to separate multiple predictors
-  \item Use * for main effect and interaction terms
-  \item Use : for continuous-nested-within-class variable, make sure class variable is a factor variable, e.g. X:A or A:X means a continuous variable X nested within a factor variable A
+  \item Use * for main effects and their interactions, e.g. x1*x2 expands to x1 + x2 + x1:x2, and (x1 + x2 + x3)^2 gives all main effects and two-way interactions
+  \item Use : for an interaction term without main effects. For two continuous variables, x1:x2 is their product. For a continuous variable X and a factor A, X:A without X in the model fits a separate slope of X within each level of A (X nested within A); make sure A is a factor
   \item Use . to include all variables
   \item Use cbind() for multiple responses
   \item Use 0 or -1 to exclude intercept
@@ -78,6 +80,14 @@ stepwise(
 \item{sls}{Significance Level to Stay (default: 0.15). A predictor must have p-value < sls to remain in the model.}
 
 \item{include}{Character vector of predictor variables that must be included in all models.}
+
+\item{hierarchy}{Whether candidate models must respect the model hierarchy:
+\itemize{
+  \item "none" (default) - any term can enter or leave the model at any step
+  \item "single" - a term can enter only after its lower-order terms are in the model, and a term cannot leave while a higher-order term that contains it is in the model. Dropping a continuous variable from a term always gives a required lower-order term (x1:x2 needs x1 and x2; x1:A needs A), because otherwise the fit of the term depends on the origin of that variable. Dropping a factor gives a required term only in an interaction of factors (A:B needs A and B); x1:A does not need x1, because x1 lies in the span of x1:A. Every required lower-order term must be in the formula, and the lower-order terms of the terms in \code{include} must be in \code{include} too
+}}
+
+\item{group}{Optional list of character vectors; the terms of each vector enter and leave the model together as one candidate, e.g. \code{list(c("x1", "x2", "x1:x2"))}. Each term must be a term of the formula and can belong to one group only. A group is tested jointly: for metric = "SL" with an F, Rao or likelihood ratio test for entry and an F or Wald chi-square test with as many degrees of freedom as the group has parameters for removal. In the output a group is labelled by its terms joined with "+", e.g. "x1+x2+x1:x2". Either all or none of the terms of a group can be in \code{include}.}
 
 \item{test_method_linear}{Test method for multivariate linear regression:
 \itemize{
@@ -198,6 +208,28 @@ result3 <- stepwise(
 summary(result3$forward$SL)
 anova(result3$forward$SL)
 coefficients(result3$forward$SL)
+
+# Interaction of two continuous variables, with the model hierarchy kept
+result5 <- stepwise(
+  formula = mpg ~ wt * hp + qsec,
+  data = mtcars,
+  type = "linear",
+  strategy = c("forward", "backward"),
+  metric = "SL",
+  hierarchy = "single"
+)
+result5
+
+# Main effects and interaction entering together as one candidate
+result6 <- stepwise(
+  formula = mpg ~ wt * hp + qsec,
+  data = mtcars,
+  type = "linear",
+  strategy = "forward",
+  metric = "SL",
+  group = list(c("wt", "hp", "wt:hp"))
+)
+result6
 
 # Linear regression with continuous-nested-within-class effects
 mtcars$am <- factor(mtcars$am)

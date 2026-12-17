@@ -243,21 +243,47 @@ formula  =  Surv(time, status) ~ . + strata(inst)
 
 In this example, `strata(inst)` creates separate baseline hazard functions for each institution (`inst`), while the effects of other selected variables are assumed to be the same across all institutions.
 
-### Continuous-Nested-Within-Class Effects {#nested}
+### Interaction and Continuous-Nested-Within-Class Effects {#nested}
 
-StepReg supports continuous-nested-within-class effects, which are useful when you want to model how a continuous variable's effect varies across different levels of a categorical variable. This is implemented using the `:` operator in the formula.
+The `:` operator specifies an interaction term and `*` specifies main effects together with their interactions (`x1*x2` expands to `x1 + x2 + x1:x2`; `(x1 + x2 + x3)^2` gives all main effects and two-way interactions). How an interaction term is coded depends on the types of its variables:
 
-**Key points about continuous-nested-within-class effects:**
+- For two continuous variables, `x1:x2` is their product (one parameter).
+- For a continuous variable `X` and a factor `A`, `X:A` without `X` in the model fits a separate slope of `X` within each level of `A`, i.e. `X` nested within `A` (continuous-nested-within-class effect). With `X` in the model, `X:A` codes the differences between these slopes; both parameterizations give the same fit.
+- The class variable must be a factor, and the order of the variables in a term does not matter (`X:A` is equivalent to `A:X`).
 
-- The class variable (categorical) must be a factor
-- The continuous variable can be nested within the class variable using `:` notation
-- The order of variables in the nested term doesn't matter (e.g., `X:A` is equivalent to `A:X`)
-
-here is an example of how to use the `:` operator in a formula for StepReg:
+Here are examples of how to use the `:` operator in a formula for StepReg:
 
 ```{r, eval = FALSE}
+## interaction of two continuous variables
+formula <- mpg ~ wt * hp + qsec
+## continuous-nested-within-class effects
 mtcars$am <- as.factor(mtcars$am)
 formula <- mpg ~ am + cyl:am + wt:am + disp:am + hp:am + qsec:am + vs:am + gear:am + carb:am
+```
+
+### Model hierarchy and grouped terms {#hierarchy}
+
+By default every term is a separate candidate, so an interaction can be selected without its main effects. Such a model is usually not meaningful: without `x1` and `x2`, the test and the estimate of `x1:x2` change when the origin of `x1` or `x2` is shifted. Two arguments control this:
+
+- `hierarchy = "single"`: a term can enter only after its lower-order terms are in the model, and a term cannot leave while a higher-order term that contains it is in the model (`x1:x2` needs `x1` and `x2`; `x1:A` needs `A`; `A:B` needs `A` and `B`).
+- `group`: a list of terms that enter and leave the model together as one candidate, tested jointly with as many degrees of freedom as the group has parameters.
+
+```{r, message = FALSE}
+data(mtcars)
+res_h <- stepwise(formula = mpg ~ wt * hp + qsec,
+                  data = mtcars,
+                  type = "linear",
+                  strategy = c("forward", "backward"),
+                  metric = "SL",
+                  hierarchy = "single")
+res_h
+res_g <- stepwise(formula = mpg ~ wt * hp + qsec,
+                  data = mtcars,
+                  type = "linear",
+                  strategy = "forward",
+                  metric = "SL",
+                  group = list(c("wt", "hp", "wt:hp")))
+res_g
 ```
 
 ### Multivariate multiple regression for linear regression {#multivariate}
@@ -274,9 +300,9 @@ formula <- cbind(mpg, drat) ~ .
 The following table summarizes the formula syntax supported by StepReg:
 
 ```{r, echo = FALSE}
-Syntax <- c("`y ~ x1 + x2`", "`y ~ .`", "`y ~ . - x1`", "`y ~ x1 * x2`", "`y ~ x1:x2`", "`cbind(y1, y2) ~ .`", "`y ~ . + 0` or `y ~ . - 1`", "`Surv(time, status) ~ . + strata(strata_var)`")
-Description <- c("Multiple predictors", "All variables in dataset", "All variables except x1", "Main effects and interaction", "Continuous-nested-within-class effects", "Multiple response variables", "No intercept", "Cox regression with strata")
-Example <- c("`mpg ~ cyl + wt`", "`mpg ~ .`", "`mpg ~ . - disp`", "`mpg ~ cyl * am`", "`mpg ~ cyl:am`", "`cbind(mpg, drat) ~ .`", "`mpg ~ . + 0`", "`Surv(time, status) ~ age + sex + strata(inst)`")
+Syntax <- c("`y ~ x1 + x2`", "`y ~ .`", "`y ~ . - x1`", "`y ~ x1 * x2`", "`y ~ x1 + x2 + x1:x2`", "`y ~ A + x1:A`", "`cbind(y1, y2) ~ .`", "`y ~ . + 0` or `y ~ . - 1`", "`Surv(time, status) ~ . + strata(strata_var)`")
+Description <- c("Multiple predictors", "All variables in dataset", "All variables except x1", "Main effects and interaction", "Interaction term written separately (x1, x2 continuous or factor)", "Continuous-nested-within-class effects (A a factor)", "Multiple response variables", "No intercept", "Cox regression with strata")
+Example <- c("`mpg ~ cyl + wt`", "`mpg ~ .`", "`mpg ~ . - disp`", "`mpg ~ wt * hp`", "`mpg ~ wt + hp + wt:hp`", "`mpg ~ am + wt:am`", "`cbind(mpg, drat) ~ .`", "`mpg ~ . + 0`", "`Surv(time, status) ~ age + sex + strata(inst)`")
 
 df <- data.frame(Syntax, Description, Example)
 kable(df, format = "html", caption = 'Formula syntax supported by StepReg') %>% kable_styling()

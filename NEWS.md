@@ -1,5 +1,25 @@
 # StepReg NEWS
 
+## Version 1.7.0 (2026-12-17)
+
+### New features
+
+- **NEW**: argument `hierarchy` (`"none"`, the default, or `"single"`). With `"single"` a term can enter only after its lower-order terms are in the model and cannot leave while a higher-order term that contains it is in the model; the subset strategy evaluates only hierarchical subsets. Dropping a continuous variable from a term always gives a required lower-order term (`x1:x2` needs `x1` and `x2`, `x1:A` needs `A`); dropping a factor gives one only in an interaction of factors (`A:B` needs `A` and `B`), because `x1` lies in the span of `x1:A`.
+- **NEW**: argument `group`, a list of term vectors that enter and leave the model together as one candidate (e.g. `group = list(c("x1", "x2", "x1:x2"))`). A group is tested jointly with as many degrees of freedom as it has parameters (F, Rao or likelihood ratio test for entry; F or Wald chi-square test for removal) and is labelled `"x1+x2+x1:x2"` in the output.
+
+### Bug fixes
+
+- **FIX**: interactions of two continuous variables (`y ~ x1*x2`, `y ~ x1 + x2 + x1:x2`, `y ~ (x1 + x2 + x3)^2`, `y ~ .^2`) stopped with "For continuous-nested-within-class variable ..., make sure one of the variables is a factor variable!". Every `:` term was treated as a nested effect, although `model.matrix()` codes `x1:x2` as the product of two continuous variables. The check is removed. It also printed a garbled variable name (`x1:x2NANANA...`) and depended on the order of the variables in a three-way term (`x1:x2:A` passed, `x1:A:x2` failed).
+- **FIX**: removal with `metric = "SL"` failed with "missing value where TRUE/FALSE needed" when removing a term leaves the column space unchanged (e.g. `x1:x2` while `x1:x2:A` is in the model): such a test has no degrees of freedom and no p-value. Candidates without a p-value are no longer selected.
+- **FIX**: the Wald test for removal (`metric = "SL"`, logit, poisson, gamma, negbin, cox) on the refitting path named the coefficients of nested effects by their columns (e.g. `x1:Ab`), so they did not match the term `x1:A`; coefficients are now mapped to their terms through the `assign` attribute of the model matrix, as on the fast path.
+- **FIX**: Gamma regression with `metric = "SL"` and `strategy = "backward"`/`"bidirection"` still failed with "subscript out of bounds" on the refitting path (e.g. with nested effects, or `options(StepReg.fast = FALSE)`); the Wald test now uses the t statistics that `summary.glm()` reports.
+- **FIX**: the subset strategy for Cox models with `strata()` reported `NumberOfVariables` as `NA` (with a warning "NAs introduced by coercion"), because the strata term was converted with `as.numeric()`; only an intercept (`"1"`) is now counted.
+- **FIX**: the multicollinearity check indexed `x_name` with a longer vector when the formula contained `:` terms, and expanded only the first and last variable of a term; it now checks every variable of every term.
+
+### Documentation
+
+- The `formula` argument, the examples and the vignette describe `:` and `*` for continuous and factor variables, the new `hierarchy` and `group` arguments, and when an interaction without its main effects is not meaningful.
+
 ## Version 1.6.8 (2026-09-20)
 
 ### Performance
