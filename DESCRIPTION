@@ -33,6 +33,6 @@ Imports:
     survival,
     survAUC
 Encoding: UTF-8
-RoxygenNote: 7.3.2
 NeedsCompilation: no
 Repository: CRAN
+Config/roxygen2/version: 8.1.1
