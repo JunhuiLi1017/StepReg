@@ -102,7 +102,8 @@ res <- stepwise(
 
 ## Shiny Application
 
-- [StepReg](https://junhuili1017.shinyapps.io/StepReg/) - StepReg Shiny Appliction
+- [StepRegShiny](https://junhuili1017.shinyapps.io/StepRegShiny/) - online StepReg Shiny application (maintained in the [StepRegShiny](https://github.com/JunhuiLi1017/StepRegShiny) package)
+- [StepReg](https://junhuili1017.shinyapps.io/StepReg/) - former address, redirects to the StepRegShiny application
 
 ## Important Note
 
