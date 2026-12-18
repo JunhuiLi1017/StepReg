@@ -14,6 +14,7 @@
 - **FIX**: the Wald test for removal (`metric = "SL"`, logit, poisson, gamma, negbin, cox) on the refitting path named the coefficients of nested effects by their columns (e.g. `x1:Ab`), so they did not match the term `x1:A`; coefficients are now mapped to their terms through the `assign` attribute of the model matrix, as on the fast path.
 - **FIX**: Gamma regression with `metric = "SL"` and `strategy = "backward"`/`"bidirection"` still failed with "subscript out of bounds" on the refitting path (e.g. with nested effects, or `options(StepReg.fast = FALSE)`); the Wald test now uses the t statistics that `summary.glm()` reports.
 - **FIX**: the subset strategy for Cox models with `strata()` reported `NumberOfVariables` as `NA` (with a warning "NAs introduced by coercion"), because the strata term was converted with `as.numeric()`; only an intercept (`"1"`) is now counted.
+- **FIX**: `performance()` failed with "undefined columns selected" when `stepwise()` was run without a test set (`test_ratio = 0`, the default), because the performance table is `NULL` then (since 1.6.5); it now returns `NULL` invisibly with a message.
 - **FIX**: the multicollinearity check indexed `x_name` with a longer vector when the formula contained `:` terms, and expanded only the first and last variable of a term; it now checks every variable of every term.
 
 ### Documentation

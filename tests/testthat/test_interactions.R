@@ -156,3 +156,11 @@ test_that("interactions work for the other model types", {
     }
   }
 })
+
+test_that("performance() without a test set returns NULL with a message", {
+  res <- stepwise(mpg ~ wt * hp, data = mtcars, type = "linear", strategy = "forward", metric = "AIC")
+  expect_message(p <- performance(res), "test_ratio")
+  expect_null(p)
+  res <- stepwise(mpg ~ wt * hp, data = mtcars, type = "linear", strategy = "forward", metric = "AIC", test_ratio = 0.25)
+  expect_s3_class(performance(res), "data.frame")
+})

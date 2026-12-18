@@ -60,6 +60,11 @@
 #' 
 performance <- function(x, ...){
   performance_df <- x[["performance"]]
+  ## performance is evaluated on a test set only (test_ratio > 0)
+  if(is.null(performance_df) || NROW(performance_df) == 0) {
+    message("No model performance: it is computed on a test set, set 'test_ratio' > 0 in stepwise().")
+    return(invisible(NULL))
+  }
   if("response" %in% colnames(performance_df)) {
     performance_df$model <- paste(performance_df$response, performance_df$model, sep=":")
   }
